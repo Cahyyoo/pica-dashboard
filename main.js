@@ -81,41 +81,11 @@ function createWindow () {
   // Electron ships no default context menu, so right-click does nothing until this exists.
   installContextMenu(mainWindow);
 
-  function bringWindowToFront(reason) {
-        console.log(`${reason} Mengirim sinyal ke Frontend...`);
-
-        if (mainWindow) {
-            // 1. Kirim pesan rahasia 'laptop-woke-up' ke Frontend (app.js) untuk refresh data
-            mainWindow.webContents.send('laptop-woke-up');
-
-            // 2. PAKSA JENDELA MUNCUL KE DEPAN LAYAR
-            if (mainWindow.isMinimized()) {
-                mainWindow.restore(); // Kembalikan dari taskbar jika di-minimize
-            }
-
-            mainWindow.show(); // Pastikan tidak tersembunyi
-
-            // 3. Trik ampuh di Windows agar aplikasi menimpa aplikasi lain yang sedang buka
-            mainWindow.setAlwaysOnTop(true);
-            mainWindow.focus();
-
-            // Matikan mode "selalu di atas" setelah 2 detik agar pengguna tetap bisa membuka aplikasi lain setelahnya
-            setTimeout(() => {
-                mainWindow.setAlwaysOnTop(false);
-            }, 2000);
-        }
-  }
-
-  // Laptop bangun dari sleep/hibernate penuh
-  powerMonitor.on('resume', () => bringWindowToFront("Laptop bangun dari sleep!"));
-
-  // Windows hanya di-unlock (mis. layar dikunci lewat Win+L tanpa laptop benar-benar sleep)
-  powerMonitor.on('unlock-screen', () => bringWindowToFront("Layar Windows di-unlock!"));
-
   mainWindow.once('ready-to-show', () => {
     if (!isHiddenStart) {
         setTimeout(() => {
           if (splash && !splash.isDestroyed()) splash.destroy(); 
+          if (!jendelaAda()) return;
           mainWindow.show();       
           mainWindow.focus();
         }, 1500); // Tampil setelah 1.5 detik
@@ -137,32 +107,80 @@ function createWindow () {
     mainWindow.restore();
   });
 
-  // Menulis isi berkas yang datang dari renderer, apa pun bentuknya.
-  //
-  // Bentuk yang DIUTAMAKAN adalah Uint8Array/ArrayBuffer: structured clone milik IPC membawa
-  // typed array apa adanya. Jalur lama mengubah buffer jadi string biner, lalu btoa() (mekar
-  // ~1,33x), lalu data URI -- ketiganya sinkron di main thread renderer, tepat setelah
-  // pekerjaan berat membangun workbook, dan string sebesar itu masih harus diserialisasi
-  // menyeberangi proses.
-  //
-  // Cabang string TETAP ADA dan bukan sisa warisan: js/issue-import.js masih mengirim data URI
-  // saat mengunduh template import. Menghapusnya akan mematikan tombol itu.
-  function tulisBerkas(filePath, isi) {
-    if (typeof isi === 'string') {
-      fs.writeFileSync(filePath, isi.split(';base64,').pop(), { encoding: 'base64' });
-    } else if (ArrayBuffer.isView(isi)) {
-      // Buffer.from(view.buffer, ...) memakai memori yang sama, tanpa menyalin.
-      fs.writeFileSync(filePath, Buffer.from(isi.buffer, isi.byteOffset, isi.byteLength));
-    } else if (isi instanceof ArrayBuffer) {
-      fs.writeFileSync(filePath, Buffer.from(isi));
-    } else {
-      throw new Error('Bentuk isi berkas tidak dikenali: ' + Object.prototype.toString.call(isi));
-    }
+  // Mulai pemantauan jaringan berkelanjutan (bukan cuma sekali saat boot) -- supaya kalau
+  // user pindah WiFi ke SPRM-GUEST DI TENGAH sesi (app sudah terbuka), lock tetap terpasang;
+  // dan sebaliknya, kalau kembali ke jaringan yang benar, lock otomatis lepas tanpa restart.
+  startRuntimeNetworkMonitor();
+}
+
+// Jendela utama sedang ada? Sejak app bisa menutup jendelanya sendiri lalu menunggu di
+// background (lihat tutupKeBackground), `mainWindow` bisa null atau sudah dihancurkan kapan saja.
+function jendelaAda() {
+  return !!mainWindow && !mainWindow.isDestroyed();
+}
+
+// Menulis isi berkas yang datang dari renderer, apa pun bentuknya.
+//
+// Bentuk yang DIUTAMAKAN adalah Uint8Array/ArrayBuffer: structured clone milik IPC membawa
+// typed array apa adanya. Jalur lama mengubah buffer jadi string biner, lalu btoa() (mekar
+// ~1,33x), lalu data URI -- ketiganya sinkron di main thread renderer, tepat setelah
+// pekerjaan berat membangun workbook, dan string sebesar itu masih harus diserialisasi
+// menyeberangi proses.
+//
+// Cabang string TETAP ADA dan bukan sisa warisan: js/issue-import.js masih mengirim data URI
+// saat mengunduh template import. Menghapusnya akan mematikan tombol itu.
+function tulisBerkas(filePath, isi) {
+  if (typeof isi === 'string') {
+    fs.writeFileSync(filePath, isi.split(';base64,').pop(), { encoding: 'base64' });
+  } else if (ArrayBuffer.isView(isi)) {
+    // Buffer.from(view.buffer, ...) memakai memori yang sama, tanpa menyalin.
+    fs.writeFileSync(filePath, Buffer.from(isi.buffer, isi.byteOffset, isi.byteLength));
+  } else if (isi instanceof ArrayBuffer) {
+    fs.writeFileSync(filePath, Buffer.from(isi));
+  } else {
+    throw new Error('Bentuk isi berkas tidak dikenali: ' + Object.prototype.toString.call(isi));
   }
+}
+
+function bringWindowToFront(reason) {
+  if (!jendelaAda()) return; // sedang menunggu backend di background: tidak ada yang dimunculkan
+  console.log(`${reason} Mengirim sinyal ke Frontend...`);
+
+  // 1. Kirim pesan rahasia 'laptop-woke-up' ke Frontend (app.js) untuk refresh data
+  mainWindow.webContents.send('laptop-woke-up');
+
+  // 2. PAKSA JENDELA MUNCUL KE DEPAN LAYAR
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore(); // Kembalikan dari taskbar jika di-minimize
+  }
+
+  mainWindow.show(); // Pastikan tidak tersembunyi
+
+  // 3. Trik ampuh di Windows agar aplikasi menimpa aplikasi lain yang sedang buka
+  mainWindow.setAlwaysOnTop(true);
+  mainWindow.focus();
+
+  // Matikan mode "selalu di atas" setelah 2 detik agar pengguna tetap bisa membuka aplikasi lain setelahnya
+  setTimeout(() => {
+    if (jendelaAda()) mainWindow.setAlwaysOnTop(false);
+  }, 2000);
+}
+
+// Pendengar yang hanya boleh dipasang SEKALI seumur proses. Dulu ada di dalam createWindow(),
+// yang aman selama jendela cuma dibuat sekali. Sekarang jendela bisa ditutup lalu dibuat ulang
+// (backend mati -> tunggu di background -> backend kembali), dan memasang ulang ipcMain.handle
+// melempar "Attempted to register a second handler" sementara listener powerMonitor menumpuk.
+// Semua di sini membaca `mainWindow` saat dipanggil, jadi selalu mengenai jendela yang aktif.
+function pasangPendengarGlobal() {
+  // Laptop bangun dari sleep/hibernate penuh
+  powerMonitor.on('resume', () => bringWindowToFront("Laptop bangun dari sleep!"));
+
+  // Windows hanya di-unlock (mis. layar dikunci lewat Win+L tanpa laptop benar-benar sleep)
+  powerMonitor.on('unlock-screen', () => bringWindowToFront("Layar Windows di-unlock!"));
 
   // Jembatan Simpan PDF
   ipcMain.handle('simpan-pdf', async (event, base64Data, defaultFilename) => {
-    isDialogOpen = true; 
+    isDialogOpen = true;
     try {
       const { filePath } = await dialog.showSaveDialog(mainWindow, {
         title: 'Save PDF Report',
@@ -179,7 +197,7 @@ function createWindow () {
       return { success: false, error: friendlySaveError(error) };
     } finally {
       isDialogOpen = false;
-      if (mainWindow.isVisible()) mainWindow.focus();
+      if (jendelaAda() && mainWindow.isVisible()) mainWindow.focus();
     }
   });
 
@@ -202,58 +220,136 @@ function createWindow () {
       return { success: false, error: friendlySaveError(error) };
     } finally {
       isDialogOpen = false;
-      if (mainWindow.isVisible()) mainWindow.focus();
+      if (jendelaAda() && mainWindow.isVisible()) mainWindow.focus();
     }
   });
-
-  // Mulai pemantauan jaringan berkelanjutan (bukan cuma sekali saat boot) -- supaya kalau
-  // user pindah WiFi ke SPRM-GUEST DI TENGAH sesi (app sudah terbuka), lock tetap terpasang;
-  // dan sebaliknya, kalau kembali ke jaringan yang benar, lock otomatis lepas tanpa restart.
-  startRuntimeNetworkMonitor();
 }
 
-// Cek SSID + reachability berkala SELAMA app berjalan (bukan cuma sekali saat boot).
-// Hanya menyalakan/mematikan isGuestLocked kalau memang perlu berubah -- supaya renderer
-// cuma diberitahu (event 'guest-lock-status-changed') pada saat status BENAR-BENAR berubah,
-// bukan setiap kali polling.
+// =========================================================
+// MONITOR JARINGAN SELAMA APP TERBUKA
+// =========================================================
+// Saat backend tak terjangkau di tengah sesi, urutannya:
+//   1. Kunci Logout/Exit (mode Guest) bila device ada di area kantor -- supaya pindah ke WiFi
+//      tamu tidak bisa dipakai untuk lolos dari kunci update harian selama langkah berikutnya.
+//   2. Coba PINDAHKAN WiFi ke SSID kantor (SPRM-CORP lalu SPRM-MGT) -- fungsi yang SAMA dengan
+//      saat boot, lengkap dengan semua pengamannya: hanya bertindak dari SPRM-GUEST / hotspot /
+//      WiFi asing di area kantor; di jaringan kantor sah atau di luar kantor langsung false.
+//   3. Masih gagal BATAS_GAGAL_BACKEND kali berturut-turut -> peringatan hitung mundur di layar,
+//      lalu jendela ditutup dan app kembali menunggu di background (patroli yang sama dengan
+//      saat boot), yang membuka app lagi begitu backend terjangkau.
+const BATAS_GAGAL_BACKEND = 3;          // 3 cek gagal berturut-turut (@10 dtk) ~ 30 dtk
+const HITUNG_MUNDUR_TUTUP_MS = 10000;   // peringatan ke user sebelum jendela ditutup
+let gagalBackendBeruntun = 0;
+let timerTutupJendela = null;
+// Satu tick bisa ~90 dtk saat sedang memindahkan WiFi, jauh di atas interval 10 dtk. Tanpa
+// penanda ini tick berikutnya ikut jalan di tengah perpindahan dan menghitung "gagal" untuk
+// jaringan yang memang sedang sengaja diputus.
+let monitorSibuk = false;
+
+function kirimKeJendela(channel, ...args) {
+  if (jendelaAda()) mainWindow.webContents.send(channel, ...args);
+}
+
+function setGuestLock(nilai, alasan) {
+  if (isGuestLocked === nilai) return;
+  isGuestLocked = nilai;
+  log.info(alasan);
+  // Renderer hanya diberitahu saat status BENAR-BENAR berubah, bukan tiap polling.
+  kirimKeJendela('guest-lock-status-changed', isGuestLocked);
+}
+
 function startRuntimeNetworkMonitor() {
   if (runtimeNetworkMonitor) return; // sudah jalan, jangan didobelkan
+  gagalBackendBeruntun = 0;
   runtimeNetworkMonitor = setInterval(async () => {
-    // Cek backend dulu, SENDIRIAN. Saat backend terjangkau, satu-satunya cabang yang bisa jalan
-    // di bawah adalah `reachable && isGuestLocked`, yang tidak memakai ssid maupun scan WiFi --
-    // jadi memanggil keduanya di kondisi normal murni pemborosan: dua proses `netsh` tiap 10
-    // detik seumur hidup app, salah satunya memicu scan radio WiFi. Keduanya sekarang hanya
-    // dijalankan kalau memang ada masalah koneksi.
-    const reachable = await checkServerConnection();
-    let changed = false;
-
-    if (reachable) {
-      if (isGuestLocked) {
-        // Backend terjangkau lagi -- lepas kunci otomatis, tidak perlu restart app.
-        isGuestLocked = false;
-        changed = true;
-        log.info('Backend terjangkau lagi -- mode Guest terkunci otomatis dilepas.');
+    if (monitorSibuk) return;
+    monitorSibuk = true;
+    try {
+      // Cek backend dulu, SENDIRIAN. Di kondisi normal (terjangkau) tidak ada `netsh` yang
+      // dijalankan sama sekali -- scan radio WiFi hanya dibayar saat memang ada masalah.
+      if (await checkServerConnection()) {
+        backendTerjangkau();
+        return;
       }
-    } else if (!isGuestLocked) {
-      const [ssid, officeWifiNearby] = await Promise.all([getCurrentSSID(), isOfficeWifiNearby()]);
 
-      if (ssid === 'SPRM-GUEST' || officeWifiNearby) {
-        // WiFi berpindah ke SPRM-GUEST, ATAU device tetap di sekitar kantor tapi tersambung
-        // ke jaringan lain (mis. hotspot HP) -- kunci Exit App & Logout.
-        isGuestLocked = true;
-        changed = true;
-        log.info(ssid === 'SPRM-GUEST'
-          ? 'WiFi berpindah ke SPRM-GUEST saat app berjalan -- Exit App/Logout dikunci.'
-          : 'WiFi kantor terdeteksi di sekitar tapi tidak tersambung -- Exit App/Logout dikunci.');
+      // Langkah 1: kunci Logout/Exit bila device ada di area kantor.
+      if (!isGuestLocked) {
+        const [ssid, officeWifiNearby] = await Promise.all([getCurrentSSID(), isOfficeWifiNearby()]);
+        if (ssid === 'SPRM-GUEST' || officeWifiNearby) {
+          setGuestLock(true, ssid === 'SPRM-GUEST'
+            ? 'WiFi berpindah ke SPRM-GUEST saat app berjalan -- Exit App/Logout dikunci.'
+            : 'WiFi kantor terdeteksi di sekitar tapi backend tak terjangkau -- Exit App/Logout dikunci.');
+        }
       }
-      // Kondisi lain (unreachable, SSID lain, DAN tidak ada WiFi kantor yang terlihat) sengaja
-      // TIDAK mengubah status lock -- di luar cakupan fitur ini.
-    }
 
-    if (changed && mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('guest-lock-status-changed', isGuestLocked);
+      // Langkah 2: pindahkan WiFi tamu/hotspot ke SSID kantor.
+      if (await tryJoinOfficeWifiAndVerify()) {
+        backendTerjangkau();
+        return;
+      }
+
+      // Langkah 3: hitung kegagalan, lalu peringatan + tutup.
+      gagalBackendBeruntun++;
+      if (gagalBackendBeruntun >= BATAS_GAGAL_BACKEND && !timerTutupJendela) mulaiHitungMundurTutup();
+    } finally {
+      monitorSibuk = false;
     }
   }, 10000);
+}
+
+function stopRuntimeNetworkMonitor() {
+  if (runtimeNetworkMonitor) {
+    clearInterval(runtimeNetworkMonitor);
+    runtimeNetworkMonitor = null;
+  }
+  gagalBackendBeruntun = 0;
+}
+
+function backendTerjangkau() {
+  gagalBackendBeruntun = 0;
+  batalkanTutup();
+  setGuestLock(false, 'Backend terjangkau lagi -- mode Guest terkunci otomatis dilepas.');
+}
+
+function mulaiHitungMundurTutup() {
+  log.warn('Backend tak terjangkau ' + gagalBackendBeruntun + 'x berturut-turut -- jendela ditutup dalam '
+         + (HITUNG_MUNDUR_TUTUP_MS / 1000) + ' detik.');
+  kirimKeJendela('koneksi-terputus', HITUNG_MUNDUR_TUTUP_MS / 1000);
+  timerTutupJendela = setTimeout(async () => {
+    // Satu kesempatan terakhir: server yang baru saja hidup lagi tidak boleh membuat app tertutup.
+    if (await checkServerConnection()) {
+      backendTerjangkau();
+      return;
+    }
+    timerTutupJendela = null;
+    tutupKeBackground();
+  }, HITUNG_MUNDUR_TUTUP_MS);
+}
+
+function batalkanTutup() {
+  if (!timerTutupJendela) return;
+  clearTimeout(timerTutupJendela);
+  timerTutupJendela = null;
+  log.info('Backend terjangkau lagi -- penutupan jendela dibatalkan.');
+  kirimKeJendela('koneksi-pulih');
+}
+
+// Tutup jendela dan kembali menunggu di background. App TIDAK mati: patroli yang sama dengan
+// saat boot terus mengecek dan memanggil createWindow() begitu backend terjangkau lagi -- sesi
+// login tersimpan di localStorage, jadi user langsung kembali ke menunya.
+function tutupKeBackground() {
+  log.warn('Backend tetap tak terjangkau -- jendela ditutup, aplikasi menunggu di background.');
+  stopRuntimeNetworkMonitor();
+  // Kunci Guest hanya bermakna selama ada jendela yang tombolnya bisa ditekan.
+  isGuestLocked = false;
+
+  // Patroli DULUAN: patrolActive harus sudah true sebelum jendela terakhir hilang, kalau tidak
+  // 'window-all-closed' mengira user menutup app dan mematikan prosesnya.
+  startBackgroundPatrol();
+
+  // destroy(), bukan close(): handler 'close' sengaja menolak penutupan selama !isQuitting.
+  if (jendelaAda()) mainWindow.destroy();
+  mainWindow = null;
 }
 
 // =========================================================
@@ -886,10 +982,14 @@ if (!gotTheLock) {
   app.quit();
 } else {
   app.on('second-instance', (event, commandLine, workingDirectory) => {
-    if (mainWindow) {
+    if (jendelaAda()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show(); 
+      mainWindow.show();
       mainWindow.focus();
+    } else {
+      // Sedang menunggu backend di background dan user membuka app manual: cek SEKARANG,
+      // jangan biarkan dia menunggu sisa jeda patroli (bisa sampai 60 detik).
+      resetPatrolBackoff();
     }
   });
   app.disableHardwareAcceleration();
@@ -910,6 +1010,9 @@ if (!gotTheLock) {
 
     // 2. MULAI PENGECEKAN UPDATE OTOMATIS DARI GITHUB RELEASES
     if (app.isPackaged) setupAutoUpdater();
+
+    // 2b. Pendengar IPC & power yang hanya boleh dipasang sekali seumur proses.
+    pasangPendengarGlobal();
 
     // 3. PATROLI JARINGAN: reset ritme pengecekan saat laptop bangun/di-unlock. Didaftarkan di
     // sini (bukan di createWindow) karena justru dibutuhkan SELAGI app belum terbuka.
@@ -940,13 +1043,17 @@ if (!gotTheLock) {
     isQuitting = true;
     // Lepas semua timer supaya tidak ada pekerjaan yang masih terjadwal saat app ditutup.
     stopBackgroundPatrol();
-    if (runtimeNetworkMonitor) {
-      clearInterval(runtimeNetworkMonitor);
-      runtimeNetworkMonitor = null;
+    stopRuntimeNetworkMonitor();
+    if (timerTutupJendela) {
+      clearTimeout(timerTutupJendela);
+      timerTutupJendela = null;
     }
   });
 
   app.on('window-all-closed', () => {
+    // Jendela ditutup SENDIRI oleh app karena backend mati (tutupKeBackground): proses harus
+    // tetap hidup supaya patroli bisa membuka app lagi begitu backend terjangkau.
+    if (patrolActive) return;
     if (process.platform !== 'darwin') app.quit();
   });
 }

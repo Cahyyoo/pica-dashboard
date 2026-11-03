@@ -400,6 +400,46 @@ try {
 }
 
 // =========================================================
+// BACKEND TAK TERJANGKAU: PERINGATAN SEBELUM JENDELA DITUTUP
+// (keputusan & waktunya dipegang main.js -- lihat mulaiHitungMundurTutup(); di sini cuma tampilan)
+// =========================================================
+try {
+    const { ipcRenderer } = window.require('electron');
+    let timerHitung = null;
+
+    const hentikanHitung = () => {
+        clearInterval(timerHitung);
+        timerHitung = null;
+    };
+
+    ipcRenderer.on('koneksi-terputus', (event, detik) => {
+        const overlay = document.getElementById('koneksi-overlay');
+        const angka = document.getElementById('koneksi-hitung');
+        if (!overlay || !angka) return;
+
+        let sisa = Number(detik) || 10;
+        angka.innerText = sisa;
+        overlay.classList.add('show');
+
+        hentikanHitung();
+        timerHitung = setInterval(() => {
+            sisa = Math.max(0, sisa - 1);
+            angka.innerText = sisa;
+            if (sisa === 0) hentikanHitung();
+        }, 1000);
+    });
+
+    ipcRenderer.on('koneksi-pulih', () => {
+        hentikanHitung();
+        const overlay = document.getElementById('koneksi-overlay');
+        if (overlay) overlay.classList.remove('show');
+        showCustomAlert("Connection restored", "The server is reachable again — PICA will stay open.");
+    });
+} catch (error) {
+    console.warn("Sensor koneksi backend hanya berjalan di environment Electron.");
+}
+
+// =========================================================
 // FITUR AUTO-UPDATER: PENDENGAR SINYAL DARI MAIN.JS
 // =========================================================
 try {

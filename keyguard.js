@@ -1,7 +1,7 @@
 // keyguard.js
 // Keyboard lockdown for the kiosk window, kept in its own module so the verification
 // harness can exercise it without booting a fullscreen always-on-top window.
-const { Menu, ipcMain } = require('electron');
+const { Menu, ipcMain, BrowserWindow } = require('electron');
 
 // Keys that must never reach the window.
 //
@@ -77,9 +77,13 @@ function installKeyGuards(win) {
 
     if (toggleChannelReady) return;
     toggleChannelReady = true;
-    ipcMain.on('pica-toggle-menu-bar', () => {
-        if (!win || win.isDestroyed()) return;
-        win.setMenuBarVisibility(!win.isMenuBarVisible());
+    // Jendela diambil dari PENGIRIM, bukan dari `win` yang tertangkap saat pertama dipasang:
+    // jendela utama bisa ditutup lalu dibuat ulang (main.js tutupKeBackground), dan listener ini
+    // sengaja hanya dipasang sekali -- `win` lama sudah dihancurkan pada saat itu.
+    ipcMain.on('pica-toggle-menu-bar', (event) => {
+        const target = BrowserWindow.fromWebContents(event.sender);
+        if (!target || target.isDestroyed()) return;
+        target.setMenuBarVisibility(!target.isMenuBarVisible());
     });
 }
 

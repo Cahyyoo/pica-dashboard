@@ -122,6 +122,18 @@
         </div>
     </div>
 
+    <!-- Peringatan sebelum jendela ditutup karena backend tak terjangkau (main.js
+         mulaiHitungMundurTutup). Animasi & buka/tutup dari .modal-overlay; z-index di atas modal
+         lain supaya tidak tertutup form yang sedang terbuka. Angka hitung mundur murni tampilan --
+         keputusan menutup tetap di main process. -->
+    <div id="koneksi-overlay" class="modal-overlay" style="z-index: 10001;">
+        <div class="modal-box" style="width: 420px; text-align: center;">
+            <h3 class="u-judul">Connection to the server lost</h3>
+            <p style="margin-bottom: 8px;">PICA will close in <strong id="koneksi-hitung">10</strong> seconds and reopen automatically once the server is reachable again.</p>
+            <p class="u-petunjuk" style="margin: 0;">Unsaved changes in open forms will be lost.</p>
+        </div>
+    </div>
+
     <div id="update-overlay">
         <h2 id="update-title" style="color: #ffffff !important;">PICA System Update in Progress...</h2>
         <p>Please do not turn off this device. Downloading in the background.</p>
