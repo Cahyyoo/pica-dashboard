@@ -1,0 +1,55 @@
+# Build installer Windows & publish ke GitHub Releases -- dijalankan GitHub, bukan laptop.
+#
+# Cara rilis: naikkan "version" di package.json, commit & push ke main, lalu
+#   git tag v2.4.2 && git push origin v2.4.2
+# Push biasa ke main TIDAK memicu workflow ini.
+#
+# Release langsung aktif (build.publish.releaseType = "release" di package.json), jadi kiosk
+# mendapat update pada pengecekan electron-updater berikutnya (saat app dibuka / tiap 4 jam).
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+# Wajib untuk membuat release dan meng-upload installer ke dalamnya.
+permissions:
+  contents: write
+
+# Tag yang sama tidak boleh dibangun dua kali bersamaan (mis. tag dihapus lalu di-push ulang).
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # Target NSIS Windows dibangun native di runner Windows -- tanpa wine.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24   # sama dengan Node yang dipakai di laptop development
+          cache: npm
+
+      # electron-updater di kiosk membandingkan versi dari latest.yml, yang diambil dari
+      # package.json. Tag yang tidak sama berarti nomor rilis di halaman Releases menipu --
+      # hentikan sebelum apa pun dibangun.
+      - name: Pastikan tag sama dengan version di package.json
+        shell: bash
+        run: |
+          VERSI="v$(node -p "require('./package.json').version")"
+          if [ "$VERSI" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME tidak sama dengan version package.json ($VERSI)."
+            exit 1
+          fi
+
+      - run: npm ci
+
+      - run: npm run release
+        env:
+          # Token bawaan Actions -- tidak perlu membuat secret manual.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # App tidak di-sign; tanpa ini electron-builder mencari sertifikat di runner.
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'

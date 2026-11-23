@@ -71,13 +71,25 @@ npm install
 npm start
 ```
 
-## Build
+## Build & Rilis
+
+Installer dibangun dan di-upload oleh **GitHub Actions** ([`.github/workflows/release.yml`](.github/workflows/release.yml)), bukan dari laptop.
+
+1. Naikkan `version` di `package.json` (mis. `2.4.2`), commit, lalu push ke `main`.
+2. Buat dan push tag yang sama persis dengan versinya:
+   ```bash
+   git tag v2.4.2
+   git push origin v2.4.2
+   ```
+3. Pantau di tab **Actions** → workflow **Release** (±5–10 menit). Hasilnya langsung menjadi release aktif di **Releases** (`Cahyyoo/pica-dashboard`) berisi installer `.exe`, `.blockmap`, dan `latest.yml` — kiosk mendapat update pada pengecekan berikutnya.
+
+Tag yang tidak sama dengan `version` di `package.json` membuat workflow berhenti sebelum build. GitHub membangun **persis dari isi repo**, jadi pastikan `API_URL` di `js/config.js` dan `main.js` yang ter-commit menunjuk ke server kantor.
+
+Build di laptop hanya untuk uji coba (tidak meng-upload apa pun):
 
 ```bash
 npm run build
 ```
-
-Menghasilkan installer Windows (NSIS) via `electron-builder`, dan otomatis publish ke GitHub Releases (`Cahyyoo/pica-dashboard`) sesuai konfigurasi `build.publish` di `package.json`.
 
 ## Catatan
 
