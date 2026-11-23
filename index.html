@@ -53,9 +53,11 @@
         </div>
 
     <footer style="display: flex; justify-content: center;">
-        <!-- Teks di bawah hanya FALLBACK kalau IPC tak tersedia (mis. halaman dibuka di luar
-             Electron). Nilai sebenarnya diisi dari app.getVersion() oleh js/app.js. -->
-        <div style="text-align: center;" id="app-version">PICA System v2.4.1</div>
+        <!-- JANGAN tulis nomor versi di sini. Satu-satunya sumber versi adalah "version" di
+             package.json: js/app.js mengisinya lewat app.getVersion() -- sumber yang sama dengan
+             latest.yml, auto-updater, dan tag rilis. Salinan tulisan tangan di sini dulu sering
+             basi (footer 2.3.0 vs package.json 2.3.1). Tanpa IPC, footer cukup "PICA System". -->
+        <div style="text-align: center;" id="app-version">PICA System</div>
     </footer>
 
     <div id="modals-container"></div>

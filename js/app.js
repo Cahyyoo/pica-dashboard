@@ -447,7 +447,8 @@ try {
 
     // 0. Versi di footer, diambil dari app.getVersion() -- sumber yang SAMA dengan yang dipakai
     //    electron-updater. Ditaruh di blok ini karena di sinilah urusan update ditangani.
-    //    Kalau gagal, teks fallback di index.html dibiarkan apa adanya.
+    //    Kalau gagal, footer tetap "PICA System" tanpa nomor -- index.html sengaja tidak
+    //    menyimpan salinan versi, supaya package.json tetap satu-satunya sumber.
     ipcRenderer.invoke('app-version')
         .then(versi => {
             const el = document.getElementById('app-version');
