@@ -2,6 +2,8 @@
 
 Aplikasi desktop (Electron) untuk pelaporan dan pemantauan tindakan korektif (*Corrective Action*) di site tambang. PICA System adalah frontend dari sistem ini — backend-nya ada di repo terpisah, [`pica-backend`](../pica-backend) (NestJS + Prisma + MySQL).
 
+> **Developer baru?** Mulai dari [Developer Guide Book](docs/developer-guide/README.md) (tersedia juga sebagai [PDF](docs/developer-guide/PICA-Developer-Guide.pdf)).
+
 ## Fitur Utama
 
 - **Pelaporan Issue** — buat laporan baru lengkap dengan Corrective Action, Priority, Category, dan Due Date.
