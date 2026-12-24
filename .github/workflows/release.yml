@@ -4,8 +4,8 @@
 #   git tag v2.4.2 && git push origin v2.4.2
 # Push biasa ke main TIDAK memicu workflow ini.
 #
-# Release langsung aktif (build.publish.releaseType = "release" di package.json), jadi kiosk
-# mendapat update pada pengecekan electron-updater berikutnya (saat app dibuka / tiap 4 jam).
+# Release diterbitkan oleh langkah terakhir workflow ini setelah ketiga asetnya lengkap, jadi
+# kiosk mendapat update pada pengecekan electron-updater berikutnya (saat app dibuka / tiap 4 jam).
 name: Release
 
 on:
@@ -47,9 +47,42 @@ jobs:
 
       - run: npm ci
 
+      # Release dibuat SEKALI di sini, sebagai draft, sebelum electron-builder jalan.
+      # electron-builder memakai dua publisher (satu untuk .exe + latest.yml, satu untuk
+      # .blockmap) yang berjalan serentak. Kalau release belum ada, keduanya sama-sama melihat
+      # "release doesn't exist" lalu masing-masing membuat release sendiri -- hasilnya DUA
+      # release bertag sama dengan aset terbelah. Alamat unduh per-tag lalu menunjuk ke release
+      # yang hanya berisi .blockmap, latest.yml menjawab 404, dan kiosk tidak pernah menerima
+      # update (terjadi di v2.5.0). Dengan draft yang sudah ada, keduanya mengunggah ke sana.
+      - name: Buat draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSI="$(node -p "require('./package.json').version")"
+          gh release create "$GITHUB_REF_NAME" --draft --title "$VERSI" --notes "" --verify-tag
+
       - run: npm run release
         env:
           # Token bawaan Actions -- tidak perlu membuat secret manual.
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # App tidak di-sign; tanpa ini electron-builder mencari sertifikat di runner.
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      # Draft tidak terlihat kiosk. Release baru diterbitkan setelah KETIGA aset terbukti ada,
+      # jadi kiosk tidak pernah melihat release setengah jadi; kalau ada yang kurang, workflow
+      # gagal di sini dan draft-nya tinggal untuk diperiksa.
+      - name: Periksa aset lalu terbitkan release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSI="$(node -p "require('./package.json').version")"
+          ASET="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"
+          for NAMA in "latest.yml" "Pica-System-Setup-$VERSI.exe" "Pica-System-Setup-$VERSI.exe.blockmap"; do
+            if ! grep -Fxq "$NAMA" <<< "$ASET"; then
+              echo "::error::Aset $NAMA tidak ada di release $GITHUB_REF_NAME -- release dibiarkan sebagai draft."
+              exit 1
+            fi
+          done
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
