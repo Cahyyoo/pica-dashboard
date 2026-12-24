@@ -1,13 +1,15 @@
 {
   "name": "pica-system",
-  "version": "2.4.1",
+  "version": "2.5.0",
   "description": "Aplikasi PICA Dashboard",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
     "build": "electron-builder --publish never",
     "build:local": "electron-builder --publish never",
-    "release": "electron-builder --win --publish always"
+    "release": "electron-builder --win --publish always",
+    "docs:pdf": "electron scripts/docs-pdf.js",
+    "docs:pdf:backend": "electron scripts/docs-pdf.js ../pica-backend/docs/developer-guide PICA-Backend-Developer-Guide.pdf"
   },
   "keywords": [],
   "author": "",
@@ -15,7 +17,8 @@
   "type": "commonjs",
   "devDependencies": {
     "electron": "^42.3.3",
-    "electron-builder": "^26.15.3"
+    "electron-builder": "^26.15.3",
+    "marked": "^18.4.0"
   },
   "dependencies": {
     "electron-log": "^5.4.4",
@@ -50,7 +53,11 @@
     "worksheet.js, cell.js, row.js, enums.js) -- itu kode runtime, bukan dokumentasi.",
     "Akibatnya require(exceljs) melempar MODULE_NOT_FOUND hanya di app hasil build dan",
     "tidak pernah kelihatan saat npm start. Hematnya pun cuma ~2,1 MB dari node_modules",
-    "542 MB -- penghematan besar datang dari !**/*.map (~43,6 MB) yang tetap dipertahankan."
+    "542 MB -- penghematan besar datang dari !**/*.map (~43,6 MB) yang tetap dipertahankan.",
+    "",
+    "!docs/** dan !scripts/** AMAN karena DIJANGKARKAN ke root proyek: hanya folder docs/",
+    "(guide book developer, termasuk PDF-nya) dan scripts/ (generator PDF) milik proyek ini",
+    "yang dibuang, tidak menyentuh folder bernama sama di dalam node_modules."
   ],
   "build": {
     "appId": "com.pica.system",
@@ -65,6 +72,8 @@
       "!dist/**",
       "!.vscode/**",
       "!.github/**",
+      "!docs/**",
+      "!scripts/**",
       "!**/{.eslintrc,.eslintrc.js,.eslintrc.json,.babelrc,.editorconfig,.gitattributes,.npmignore,.travis.yml}"
     ],
     "win": {
