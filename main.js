@@ -3,10 +3,11 @@ const { autoUpdater } = require('electron-updater');
 const log = require('electron-log');
 const { installKeyGuards } = require('./keyguard');
 const { installContextMenu } = require('./contextmenu');
+// Task Scheduler, pembersihan task PICA lama, dan penanda "user sudah menutup app hari ini".
+const autolaunch = require('./autolaunch');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
-const os = require('os'); // dipakai untuk os.tmpdir() -- lokasi file XML sementara Task Scheduler
 // Dipakai ulang khusus untuk baca SSID WiFi aktif via `netsh` (execFile, BUKAN exec/shell,
 // tidak ada input dinamis yang diinterpolasi jadi aman dari command injection).
 const { execFile } = require('child_process');
@@ -86,8 +87,11 @@ function createWindow () {
         setTimeout(() => {
           if (splash && !splash.isDestroyed()) splash.destroy(); 
           if (!jendelaAda()) return;
-          mainWindow.show();       
+          mainWindow.show();
           mainWindow.focus();
+          // Jendela baru saja tampil: kalau masih ada task PICA lama yang butuh izin
+          // Administrator, inilah saatnya menawarkan pembersihan (sekali per proses).
+          tawarkanBersihkanTaskLama();
         }, 1500); // Tampil setelah 1.5 detik
     }
   });
@@ -353,101 +357,85 @@ function tutupKeBackground() {
 }
 
 // =========================================================
-// TASK SCHEDULER: DAFTARKAN "PICA Scheduler" -- BUKA APP OTOMATIS TIAP JAM 10:00 (WITA)
+// AUTO-LAUNCH: TASK SCHEDULER + PEMBERSIHAN TASK PICA LAMA
 // =========================================================
-// UserId/Author sengaja tidak dicantumkan -- Task Scheduler otomatis pakai identitas user
-// yang menjalankan pendaftaran ini (user kiosk yang sedang login), tidak di-hardcode ke
-// akun device development manapun. Compatibility (dropdown "Configure for") juga sengaja
-// tidak dipaksa ke nilai tertentu -- biar Windows pakai default versinya sendiri.
-const TASK_XML_TEMPLATE = `<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <Triggers>
-    <CalendarTrigger>
-      <StartBoundary>{START_BOUNDARY}</StartBoundary>
-      <Enabled>true</Enabled>
-      <ScheduleByDay>
-        <DaysInterval>1</DaysInterval>
-      </ScheduleByDay>
-    </CalendarTrigger>
-  </Triggers>
-  <Principals>
-    <Principal id="Author">
-      <LogonType>InteractiveToken</LogonType>
-      <RunLevel>LeastPrivilege</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <AllowHardTerminate>true</AllowHardTerminate>
-    <StartWhenAvailable>false</StartWhenAvailable>
-    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
-    <IdleSettings>
-      <StopOnIdleEnd>true</StopOnIdleEnd>
-      <RestartOnIdle>false</RestartOnIdle>
-    </IdleSettings>
-    <AllowStartOnDemand>true</AllowStartOnDemand>
-    <Enabled>true</Enabled>
-    <Hidden>false</Hidden>
-    <RunOnlyIfIdle>false</RunOnlyIfIdle>
-    <WakeToRun>false</WakeToRun>
-    <Priority>7</Priority>
-    <RestartOnFailure>
-      <Interval>PT1M</Interval>
-      <Count>3</Count>
-    </RestartOnFailure>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>{EXE_PATH}</Command>
-    </Exec>
-  </Actions>
-</Task>`;
+// Logikanya ada di autolaunch.js; di sini hanya bagian yang butuh Electron (login item,
+// dialog, jendela).
+//
+// Task PICA lama yang masih tersisa karena hanya Administrator yang boleh menghapusnya.
+// Diisi siapkanAutoLaunch(), dipakai tawarkanBersihkanTaskLama().
+let taskLamaTersisa = [];
+// Dialog pembersihan cukup sekali per proses. Sengaja TIDAK disimpan ke disk: kalau user
+// menolak, start berikutnya membaca ulang Task Scheduler dan menawarkannya lagi.
+let pembersihanSudahDitawarkan = false;
 
-// Daftarkan/perbarui task "PICA Scheduler" di Windows Task Scheduler -- trigger harian jam
-// 10:00 waktu lokal (asumsi jam sistem device kiosk sudah WITA), action = buka app ini.
-// Best-effort & idempoten (pakai /f): dipanggil tiap boot, tidak pernah menghalangi startup
-// app kalaupun schtasks gagal (mis. Task Scheduler service mati atau tidak ada izin).
-function ensureScheduledTask() {
+// Rapikan semua yang menyalakan app ini sendiri. Dipanggil sekali tiap start, tidak di-await
+// oleh pemanggilnya: pendaftaran task tidak boleh menahan jendela utama muncul.
+async function siapkanAutoLaunch() {
+  if (!app.isPackaged) {
+    // Mode dev (npm start): Task Scheduler tidak disentuh. Yang dicabut hanya entri Run
+    // milik electron.exe -- versi lama mendaftarkannya tiap `npm start`, sehingga jendela
+    // Electron kosong ikut terbuka setiap login di device developer.
+    app.setLoginItemSettings({ openAtLogin: false });
+    return;
+  }
+
+  const exePath = app.getPath('exe');
+  const { registered, stalePending } = await autolaunch.reconcileScheduledTasks({ exePath, log });
+
+  // Startup sekarang tugas task "PICA Startup". Entri Run registry (login item) yang dulu
+  // dipakai dicabut supaya app tidak dinyalakan dua kali saat login -- TAPI hanya setelah
+  // task-nya terbukti terdaftar. Kalau pendaftaran gagal (mis. service Task Scheduler
+  // dimatikan), entri Run dipertahankan sebagai cadangan agar app tidak kehilangan autostart.
+  if (registered[autolaunch.TRIGGER.LOGON]) {
+    app.setLoginItemSettings({ openAtLogin: false });
+  } else {
+    log.warn('[AutoLaunch] Task startup tidak terdaftar -- memakai entri Run registry sebagai cadangan.');
+    app.setLoginItemSettings({
+      openAtLogin: true,
+      path: exePath,
+      args: [autolaunch.autoLaunchArg(autolaunch.TRIGGER.LOGON)]
+    });
+  }
+
+  taskLamaTersisa = stalePending;
+  tawarkanBersihkanTaskLama();
+}
+
+// Tawarkan penghapusan task PICA lama yang butuh izin Administrator: pesan singkat dari app
+// dulu (prompt UAC sendiri hanya menyebut "Windows PowerShell", tanpa konteks), baru UAC.
+// Dipanggil dari DUA tempat -- setelah task selesai dirapikan dan setelah jendela tampil --
+// karena urutan keduanya tidak tentu; yang datang belakangan yang memunculkan dialog.
+async function tawarkanBersihkanTaskLama() {
+  if (pembersihanSudahDitawarkan || taskLamaTersisa.length === 0) return;
+  // Sedang menunggu backend di background / start tersembunyi: tunggu sampai ada jendela.
+  if (!jendelaAda() || !mainWindow.isVisible()) return;
+  pembersihanSudahDitawarkan = true;
+
+  isDialogOpen = true;
   try {
-    const exePath = app.getPath('exe');
-    const now = new Date();
-    const pad = (n) => String(n).padStart(2, '0');
-    // Komponen waktu LOKAL (bukan toISOString yang UTC) -- StartBoundary tanpa offset/zulu
-    // berarti Task Scheduler menafsirkannya sebagai waktu lokal sistem.
-    const startBoundary = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T10:00:00`;
-
-    const escapeXml = (s) => s
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;').replace(/'/g, '&apos;');
-
-    const xml = TASK_XML_TEMPLATE
-      .replace('{START_BOUNDARY}', startBoundary)
-      .replace('{EXE_PATH}', escapeXml(exePath));
-
-    const tempXmlPath = path.join(os.tmpdir(), 'pica-scheduler-task.xml');
-    // schtasks /xml WAJIB file UTF-16LE + BOM -- fs.writeFileSync biasa (UTF-8) akan gagal
-    // diimpor. BOM (U+FEFF) dibangun lewat fromCharCode (bukan karakter literal di source)
-    // supaya tidak berisiko hilang/rusak kalau file ini dibuka editor lain atau lewat diff git.
-    const BOM = String.fromCharCode(0xFEFF);
-    fs.writeFileSync(tempXmlPath, Buffer.from(BOM + xml, 'utf16le'));
-
-    execFile(
-      'schtasks',
-      ['/create', '/tn', 'PICA Scheduler', '/xml', tempXmlPath, '/f'],
-      { timeout: 15000, windowsHide: true },
-      (error, stdout, stderr) => {
-        if (error) {
-          log.error('[ScheduledTask] Gagal mendaftarkan PICA Scheduler:', error.message, stderr);
-        } else {
-          log.info('[ScheduledTask] PICA Scheduler berhasil didaftarkan/diperbarui.');
-        }
-        fs.unlink(tempXmlPath, () => {}); // best-effort, kegagalan hapus temp file tidak fatal
-      }
-    );
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'info',
+      title: 'One-time cleanup',
+      message: 'PICA needs administrator permission to remove old startup tasks.',
+      detail: 'Leftover tasks from an earlier setup are still registered on this device.\n\n'
+            + 'Windows will now ask for confirmation. The prompt is titled "Windows PowerShell" - '
+            + 'choose Yes to continue.',
+      buttons: ['Continue', 'Not now'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true
+    });
+    if (response !== 0) {
+      log.info('[AutoLaunch] Pembersihan task lama ditunda user -- ditawarkan lagi saat app dibuka berikutnya.');
+      return;
+    }
+    taskLamaTersisa = await autolaunch.removeStaleTasksElevated({ log });
   } catch (err) {
-    log.error('[ScheduledTask] Gagal menyiapkan pendaftaran task:', err);
+    log.error('[AutoLaunch] Dialog pembersihan task lama gagal:', err);
+  } finally {
+    isDialogOpen = false;
+    if (jendelaAda() && mainWindow.isVisible()) mainWindow.focus();
   }
 }
 
@@ -511,6 +499,13 @@ ipcMain.on('perintah-tutup-paksa', () => {
   if (isGuestLocked) {
     log.warn('Percobaan keluar aplikasi ditolak: aplikasi berjalan dalam mode Guest terkunci.');
     return;
+  }
+  // Catat bahwa USER sendiri yang menutup app hari ini: task jam 10:00 dan task unlock
+  // membaca catatan ini dan tidak membuka app lagi sampai ganti hari. HANYA jalur ini yang
+  // mencatat -- restart untuk update, patroli yang menyerah, dan shutdown Windows bukan
+  // keputusan user, jadi sesudahnya app tetap boleh menyala sendiri.
+  if (!autolaunch.recordUserExit(app.getPath('userData'))) {
+    log.warn('[AutoLaunch] Gagal mencatat penutupan oleh user -- app bisa terbuka otomatis sekali lagi hari ini.');
   }
   app.quit(); // Langsung matikan aplikasi tanpa perlu mengutak-atik OS
 });
@@ -933,7 +928,7 @@ function startBackgroundPatrol() {
         // Keputusan ini sengaja di sini, bukan di dalam tryJoinOfficeWifiAndVerify(): fungsi itu
         // tugasnya menjawab boolean dan punya blok finally yang harus tetap jalan.
         // App hidup lagi saat laptop dinyalakan ulang, saat dibuka manual, atau saat task
-        // "PICA Scheduler" menyalakannya jam 10:00 -- semuanya proses baru, jadi failedSweeps
+        // "PICA Daily 10AM" / "PICA Unlock" menyalakannya -- semuanya proses baru, jadi failedSweeps
         // mulai dari nol dan seluruh rantai pengecekan diulang dari awal. Penutupan ini tidak
         // terlihat user: jendela memang belum pernah dibuat, app cuma berhenti menghuni background.
         if (failedSweeps >= MAX_FAILED_SWEEPS) {
@@ -974,13 +969,27 @@ function resetPatrolBackoff() {
 }
 
 // =========================================================
-// PENGAMAN: MENCEGAH APLIKASI BERJALAN GANDA (SINGLE INSTANCE)
+// PENGAMAN: PELUNCURAN OTOMATIS YANG TIDAK PERLU & APLIKASI BERJALAN GANDA
 // =========================================================
-const gotTheLock = app.requestSingleInstanceLock();
+// Siapa yang menyalakan proses ini: 'logon' | 'daily' | 'unlock' dari task milik app, atau
+// null kalau dibuka manual (shortcut) -- yang terakhir selalu membuka app.
+const pemicuOtomatis = autolaunch.getAutoLaunchTrigger(process.argv);
+// User sudah menutup app hari ini dan yang menyalakan sekarang task jam 10:00 / unlock?
+// Maka proses ini berhenti di sini: sekali ditutup, app tidak terbuka sendiri lagi hari itu.
+const lewatiPeluncuran = autolaunch.shouldSkipAutoLaunch(pemicuOtomatis, app.getPath('userData'));
+// Kunci instance tunggal sengaja TIDAK diminta kalau peluncuran ini dilewati: memintanya
+// memicu 'second-instance' di app yang mungkin sedang dibuka manual dan menarik jendelanya
+// ke depan -- gangguan yang justru sedang dicegah.
+const gotTheLock = !lewatiPeluncuran && app.requestSingleInstanceLock();
 
-if (!gotTheLock) {
+if (lewatiPeluncuran) {
+  log.info(`Dinyalakan otomatis (${pemicuOtomatis}), tapi user sudah menutup app hari ini -- tidak dibuka lagi.`);
+  app.exit(0);
+} else if (!gotTheLock) {
   app.quit();
 } else {
+  if (pemicuOtomatis) log.info(`Dinyalakan otomatis oleh task: ${pemicuOtomatis}.`);
+
   app.on('second-instance', (event, commandLine, workingDirectory) => {
     if (jendelaAda()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -996,17 +1005,10 @@ if (!gotTheLock) {
 
   app.whenReady().then(async () => {
     
-    // 1. Pastikan aplikasi tetap diatur untuk berjalan saat booting
-    app.setLoginItemSettings({
-      openAtLogin: true,
-      openAsHidden: false,
-      path: app.getPath('exe'),
-      args: []
-    });
-
-    // 1b. Daftarkan/perbarui task Windows Task Scheduler "PICA Scheduler" -- buka app
-    // otomatis tiap jam 10:00 (waktu lokal device, asumsi sudah WITA).
-    if (app.isPackaged) ensureScheduledTask();
+    // 1. Rapikan auto-launch: daftarkan task "PICA Startup" / "PICA Daily 10AM" /
+    // "PICA Unlock", hapus task PICA lama, dan cabut entri Run registry yang digantikannya.
+    // Tidak di-await: tidak boleh menahan jendela utama muncul.
+    siapkanAutoLaunch().catch((err) => log.error('[AutoLaunch] Gagal menyiapkan auto-launch:', err));
 
     // 2. MULAI PENGECEKAN UPDATE OTOMATIS DARI GITHUB RELEASES
     if (app.isPackaged) setupAutoUpdater();
